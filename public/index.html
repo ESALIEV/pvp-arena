@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>1v1 Arena</title>
+  <style>
+    body{margin:0;background:#0b1020;color:#e9ecff;font-family:system-ui,Arial}
+    .wrap{max-width:980px;margin:0 auto;padding:14px}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+    input,button{font-size:16px;border-radius:12px;border:1px solid #2a3766;background:#0e1530;color:#e9ecff;padding:10px 12px}
+    button{cursor:pointer}
+    canvas{width:100%;max-width:940px;background:#0e1530;border:1px solid #2a3766;border-radius:16px;display:block}
+    .badge{display:inline-block;padding:6px 10px;border-radius:999px;border:1px solid #2a3766;background:#0e1530;font-size:13px;opacity:.9}
+    .tiny{opacity:.8;font-size:13px;line-height:1.4}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h2>⚔️ 1v1 Arena (меч + лук + захват)</h2>
+  <div class="row">
+    <button id="btnCreate">Создать</button>
+    <input id="inpRoom" placeholder="ROOM ID (например ABC123)" />
+    <button id="btnJoin">Войти</button>
+    <button id="btnReset">Reset</button>
+  </div>
+
+  <div class="row" style="margin:10px 0">
+    <span class="badge" id="bConn">WS: —</span>
+    <span class="badge" id="bRoom">Room: —</span>
+    <span class="badge" id="bRole">Role: —</span>
+  </div>
+
+  <canvas id="cv" width="900" height="520"></canvas>
+
+  <p class="tiny">
+    Управление: WASD/стрелки движение · Space меч · F лук · Shift рывок · Q щит (режет урон в 2 раза) · Победа: 0 HP или удержи круг в центре 30 сек.
+  </p>
+</div>
+
+<script>
+  const WS_URL = (location.protocol === "https:")
+    ? `wss://${location.host}`
+    : `ws://${location.host}`;
+
+  const cv = document.getElementById("cv");
+  const ctx = cv.getContext("2d");
+
+  const bConn = document.getElementById("bConn");
+  const bRoom = document.getElementById("bRoom");
+  const bRole = document.getElementById("bRole");
+
+  const btnCreate = document.getElementById("btnCreate");
+  const btnJoin = document.getElementById("btnJoin");
+  const btnReset = document.getElementById("btnReset");
+  const inpRoom = document.getElementById("inpRoom");
+
+  let ws = null;
+  let roomId = null;
+  let role = null;
+  let state = null;
+
+  const keys = { up:false, down:false, left:false, right:false, attack:false, shoot:false, dash:false, ability:false };
+
+  // чтобы dash / ability / shoot не считались зажатой клавишей (однократный импульс)
+  const oneShot = { dash:false, ability:false, shoot:false, attack:false };
+
+  function connect() {
+    ws = new WebSocket(WS_URL);
+    bConn.textContent = "WS: connecting…";
+
+    ws.onopen = () => bConn.textContent = "WS: connected";
+
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "joined") {
+        roomId = msg.roomId;
+        role = msg.role;
+        bRoom.textContent = "Room: " + roomId;
+        bRole.textContent = "Role: " + role;
+      }
+      if (msg.type === "state") state = msg.state;
+      if (msg.type === "error") alert(msg.msg);
+    };
+
+    ws.onclose = () => bConn.textContent = "WS: closed (reload)";
+  }
+
+  connect();
+
+  btnCreate.onclick = () => ws.send(JSON.stringify({ type: "create" }));
+  btnJoin.onclick = () => ws.send(JSON.stringify({ type: "join", roomId: inpRoom.value }));
+  btnReset.onclick = () => ws.send(JSON.stringify({ type: "reset" }));
+
+  function keyDown(e) {
+    const k = e.key.toLowerCase();
+    if (k === "w" || e.key === "ArrowUp") keys.up = true;
+    if (k === "s" || e.key === "ArrowDown") keys.down = true;
+    if (k === "a" || e.key === "ArrowLeft") keys.left = true;
+    if (k === "d" || e.key === "ArrowRight") keys.right = true;
+
+    if (e.key === " ") { keys.attack = true; oneShot.attack = true; }
+    if (k === "f") { keys.shoot = true; oneShot.shoot = true; }
+    if (e.key === "Shift") { keys.dash = true; oneShot.dash = true; }
+    if (k === "q") { keys.ability = true; oneShot.ability = true; }
+  }
+
+  function keyUp(e) {
+    const k = e.key.toLowerCase();
+    if (k === "w" || e.key === "ArrowUp") keys.up = false;
+    if (k === "s" || e.key === "ArrowDown") keys.down = false;
+    if (k === "a" || e.key === "ArrowLeft") keys.left = false;
+    if (k === "d" || e.key === "ArrowRight") keys.right = false;
+
+    if (e.key === " ") keys.attack = false;
+    if (k === "f") keys.shoot = false;
+    if (e.key === "Shift") keys.dash = false;
+    if (k === "q") keys.ability = false;
+  }
+
+  window.addEventListener("keydown", keyDown);
+  window.addEventListener("keyup", keyUp);
+
+  // отправка инпута 30 раз/сек
+  setInterval(() => {
+    if (!ws || ws.readyState !== 1) return;
+    if (!roomId || !role) return;
+
+    const payload = {
+      type: "input",
+      keys: {
+        up: keys.up, down: keys.down, left: keys.left, right: keys.right,
+        attack: oneShot.attack,
+        shoot: oneShot.shoot,
+        dash: oneShot.dash,
+        ability: oneShot.ability
+      }
+    };
+
+    // сброс one-shot флагов
+    oneShot.attack = false;
+    oneShot.shoot = false;
+    oneShot.dash = false;
+    oneShot.ability = false;
+
+    ws.send(JSON.stringify(payload));
+  }, 33);
+
+  function draw() {
+    requestAnimationFrame(draw);
+    ctx.clearRect(0,0,cv.width,cv.height);
+
+    if (!state) {
+      ctx.fillStyle = "#e9ecff";
+      ctx.font = "16px system-ui";
+      ctx.fillText("Жду state… (создай/войти в комнату)", 20, 30);
+      return;
+    }
+
+    const { w, h } = state.arena;
+    ctx.fillStyle = "#0e1530";
+    ctx.fillRect(0,0,w,h);
+
+    // точка захвата
+    const pt = state.point;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI*2);
+    ctx.strokeStyle = "#2a3766";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // прогресс удержания
+    const fracA = (pt.holdA || 0) / pt.required;
+    const fracB = (pt.holdB || 0) / pt.required;
+
+    ctx.fillStyle = "rgba(255,80,80,0.18)";
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, pt.r-8, -Math.PI/2, -Math.PI/2 + 2*Math.PI*fracA);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "rgba(80,160,255,0.16)";
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, pt.r-14, -Math.PI/2, -Math.PI/2 + 2*Math.PI*fracB);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.closePath();
+    ctx.fill();
+
+    // стрелы
+    ctx.strokeStyle = "#e8c97a";
+    ctx.lineWidth = 3;
+    for (const pr of state.projectiles) {
+      ctx.beginPath();
+      ctx.moveTo(pr.x - pr.vx/520*10, pr.y);
+      ctx.lineTo(pr.x + pr.vx/520*10, pr.y);
+      ctx.stroke();
+    }
+
+    function drawPlayer(p, label, color) {
+      // тело
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 22, 0, Math.PI*2);
+      ctx.fillStyle = color;
+      ctx.fill();
+
+      // щит (Q)
+      if (p.shield > 0) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 30, 0, Math.PI*2);
+        ctx.strokeStyle = "rgba(232,201,122,0.75)";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      // меч
+      if (p.attacking > 0) {
+        ctx.strokeStyle = "#e8c97a";
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x + 50 * p.face, p.y);
+        ctx.stroke();
+      }
+
+      // HP
+      ctx.fillStyle = "rgba(255,255,255,0.12)";
+      ctx.fillRect(p.x - 30, p.y - 40, 60, 8);
+      ctx.fillStyle = "#c9a84c";
+      ctx.fillRect(p.x - 30, p.y - 40, 60*(p.hp/100), 8);
+
+      ctx.fillStyle = "#e9ecff";
+      ctx.font = "14px system-ui";
+      ctx.fillText(label, p.x - 6, p.y + 5);
+    }
+
+    drawPlayer(state.players.A, "A", "rgba(255,80,80,0.9)");
+    drawPlayer(state.players.B, "B", "rgba(80,160,255,0.9)");
+
+    if (state.winner) {
+      ctx.fillStyle = "rgba(0,0,0,0.45)";
+      ctx.fillRect(0,0,w,h);
+      ctx.fillStyle = "#e9ecff";
+      ctx.font = "bold 34px system-ui";
+      ctx.fillText("Победил: " + state.winner, 320, 260);
+      ctx.font = "16px system-ui";
+    }
+  }
+
+  draw();
+</script>
+</body>
+</html>
